@@ -1,0 +1,131 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply min-h-screen antialiased font-sans text-slate-200 bg-[#0b0f19];
+    background-color: #0b0f19;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    @apply font-display tracking-tight text-white font-bold;
+  }
+}
+
+/* Minimalist refined scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* Senior Enterprise Surfaces (Navy Slate, Solid & Refined) */
+.glass-panel {
+  background-color: #1e293b;
+  border: 1px solid #334155;
+  box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.3);
+}
+
+.glass-card {
+  background-color: #1e293b;
+  border: 1px solid #334155;
+  box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.25);
+  transition: all 0.2s ease;
+}
+
+.glass-card:hover {
+  border-color: #475569;
+  box-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.4);
+}
+
+.glass-card-interactive {
+  background-color: #1e293b;
+  border: 1px solid #334155;
+  box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.25);
+  transition: all 0.2s ease;
+  cursor: pointer;
+}
+
+.glass-card-interactive:hover {
+  border-color: #6366f1;
+  box-shadow: 0 8px 24px -4px rgba(99, 102, 241, 0.2);
+  transform: translateY(-1px);
+}
+
+/* Technical Wells for Code / Schemas / Previews */
+.surface-well {
+  background-color: #0f172a;
+  border: 1px solid #334155;
+}
+
+/* Authoritative Enterprise Action Button */
+.btn-primary {
+  @apply relative inline-flex items-center justify-center font-semibold text-white transition-all duration-150 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none;
+  background: linear-gradient(135deg, #4f46e5 0%, #2563eb 100%);
+  border: 1px solid #4338ca;
+  box-shadow: 0 1px 2px 0 rgba(79, 70, 229, 0.25);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #4338ca 0%, #1d4ed8 100%);
+  box-shadow: 0 4px 12px 0 rgba(79, 70, 229, 0.35);
+}
+
+/* Brand Accent Button */
+.btn-brand {
+  @apply relative inline-flex items-center justify-center font-semibold text-white transition-all duration-150 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none;
+  background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+  border: 1px solid #4338ca;
+  box-shadow: 0 1px 2px 0 rgba(99, 102, 241, 0.25);
+}
+
+.btn-brand:hover:not(:disabled) {
+  background: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%);
+  box-shadow: 0 4px 12px 0 rgba(99, 102, 241, 0.35);
+}
+
+/* Secondary Enterprise Button */
+.btn-secondary {
+  @apply relative inline-flex items-center justify-center font-semibold text-slate-200 transition-all duration-150 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none;
+  background-color: #1e293b;
+  border: 1px solid #334155;
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.2);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background-color: #334155;
+  color: #ffffff;
+  border-color: #475569;
+}
+
+/* Enterprise Form Inputs */
+.input-enterprise {
+  @apply w-full px-3.5 py-2.5 rounded-xl text-xs text-white placeholder-slate-400 font-sans transition-all;
+  background-color: #0f172a;
+  border: 1px solid #334155;
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.2);
+}
+
+.input-enterprise:hover {
+  border-color: #475569;
+}
+
+.input-enterprise:focus {
+  outline: none;
+  border-color: #6366f1;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.2);
+}
