@@ -3,13 +3,13 @@ import { X, Clock, CheckCircle2, AlertTriangle, Search, Code2, RefreshCw, Histor
 import { api } from '../services/api';
 
 const PROMPT_TYPE_LABELS = {
-  requirements_analysis: { label: 'Requirements' },
+  requirement_analysis: { label: 'Requirements' },
+  clarification_refinement: { label: 'Clarification' },
   module_generation: { label: 'Modules' },
-  user_stories: { label: 'User Stories' },
-  database_schema: { label: 'Data Schema' },
+  user_story_generation: { label: 'User Stories' },
+  database_schema_generation: { label: 'Data Schema' },
   prototype_generation: { label: 'Prototype' },
   prototype_modification: { label: 'Modification' },
-  clarification_answer: { label: 'Clarification' },
 };
 
 export default function AIHistoryModal({ isOpen, onClose, projectId, projectName }) {
@@ -162,6 +162,11 @@ export default function AIHistoryModal({ isOpen, onClose, projectId, projectName
               ? new Date(item.created_at).toLocaleString()
               : 'Unknown Time';
 
+            const telemetry =
+              item.response_payload && typeof item.response_payload === 'object'
+                ? item.response_payload.telemetry
+                : null;
+
             return (
               <div
                 key={item.id}
@@ -178,11 +183,21 @@ export default function AIHistoryModal({ isOpen, onClose, projectId, projectName
                     </span>
                   </div>
 
-                  <div className="flex items-center space-x-1.5">
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600">
-                      {item.model_used || 'Gemini 1.5'}
+                  <div className="flex items-center flex-wrap gap-1.5">
+                    {telemetry?.latency_ms !== undefined && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300">
+                        {telemetry.latency_ms} ms
+                      </span>
+                    )}
+                    {telemetry?.total_tokens > 0 && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300">
+                        {telemetry.total_tokens} tok
+                      </span>
+                    )}
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                      {telemetry?.model || item.model_used || 'Heuristic'}
                     </span>
-                    <span className="text-[10px] font-semibold text-emerald-700 flex items-center space-x-1">
+                    <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 flex items-center space-x-1">
                       <CheckCircle2 className="h-3 w-3" />
                       <span>{item.status || 'success'}</span>
                     </span>

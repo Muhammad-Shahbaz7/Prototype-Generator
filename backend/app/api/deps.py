@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
 from backend.app.core.database import get_db
-from backend.app.models import User, UserRole, Project, ProjectMember
+from backend.app.core.redis_store import state_store
+from backend.app.models import User, UserRole, Project, ProjectMember, RevokedToken
 from backend.app.schemas.token import TokenPayload
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login")
@@ -23,11 +24,27 @@ def get_current_user(
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
         user_id_str: str = payload.get("sub")
-        if user_id_str is None:
+        token_type: Optional[str] = payload.get("type")
+        jti: Optional[str] = payload.get("jti")
+        if user_id_str is None or (token_type is not None and token_type != "access"):
             raise credentials_exception
         user_id = int(user_id_str)
     except (JWTError, ValueError):
         raise credentials_exception
+
+    if jti:
+        revoked_cached = state_store.get_flag(f"revoked:{jti}")
+        is_revoked = revoked_cached is not None or (
+            db.query(RevokedToken.id).filter(RevokedToken.jti == jti).first() is not None
+        )
+        if is_revoked:
+            if revoked_cached is None:
+                state_store.set_flag(f"revoked:{jti}", "1", ttl_seconds=3600)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Token has been revoked",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
 
     user = db.query(User).filter(User.id == user_id).first()
     if user is None:

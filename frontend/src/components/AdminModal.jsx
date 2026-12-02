@@ -7,15 +7,19 @@ import {
   Activity, 
   RefreshCw,
   Search,
-  Check
+  Check,
+  FileSearch
 } from 'lucide-react';
 import { api } from '../services/api';
+import { notify } from '../utils/toast';
 
 export default function AdminModal({ isOpen, onClose, onRefreshProjects }) {
   const [activeTab, setActiveTab] = useState('users');
   const [users, setUsers] = useState([]);
   const [stats, setStats] = useState(null);
   const [allProjects, setAllProjects] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [auditFilter, setAuditFilter] = useState('');
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [actionMsg, setActionMsg] = useState('');
@@ -30,14 +34,16 @@ export default function AdminModal({ isOpen, onClose, onRefreshProjects }) {
     try {
       setLoading(true);
       setActionMsg('');
-      const [usersData, statsData, projData] = await Promise.all([
+      const [usersData, statsData, projData, auditData] = await Promise.all([
         api.getUsers().catch(() => []),
         api.getSystemStats().catch(() => null),
-        api.getProjects('all').catch(() => [])
+        api.getProjects('all').catch(() => []),
+        api.getAuditLogs().catch(() => []),
       ]);
       setUsers(usersData || []);
       setStats(statsData);
       setAllProjects(projData || []);
+      setAuditLogs(auditData || []);
     } catch (err) {
       console.error('Failed to load admin data:', err);
     } finally {
@@ -52,7 +58,7 @@ export default function AdminModal({ isOpen, onClose, onRefreshProjects }) {
       setActionMsg(`User #${userId} role updated to ${newRole}`);
       setTimeout(() => setActionMsg(''), 3000);
     } catch (err) {
-      alert(err.message || 'Failed to update role');
+      notify(err.message || 'Failed to update role', 'error');
     }
   };
 
@@ -63,7 +69,7 @@ export default function AdminModal({ isOpen, onClose, onRefreshProjects }) {
       setActionMsg(`User #${userId} status changed to ${updated.is_active ? 'Active' : 'Disabled'}`);
       setTimeout(() => setActionMsg(''), 3000);
     } catch (err) {
-      alert(err.message || 'Failed to toggle status');
+      notify(err.message || 'Failed to toggle status', 'error');
     }
   };
 
@@ -147,6 +153,17 @@ export default function AdminModal({ isOpen, onClose, onRefreshProjects }) {
           >
             <Activity className="h-3.5 w-3.5" />
             <span>Telemetry</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('audit')}
+            className={`flex items-center space-x-2 px-3.5 py-2 text-xs font-semibold rounded-t-lg transition-all border-b-2 ${
+              activeTab === 'audit'
+                ? 'border-blue-600 text-blue-600 bg-white dark:bg-slate-850'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <FileSearch className="h-3.5 w-3.5" />
+            <span>Audit Logs ({auditLogs.length})</span>
           </button>
         </div>
 
@@ -290,6 +307,74 @@ export default function AdminModal({ isOpen, onClose, onRefreshProjects }) {
                   <span className="text-[11px] text-slate-500 uppercase font-medium">AI Operations</span>
                   <div className="text-xl font-bold text-slate-900 dark:text-white">{stats.total_ai_queries}</div>
                 </div>
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1 shadow-subtle">
+                  <span className="text-[11px] text-slate-500 uppercase font-medium">Approved Specs</span>
+                  <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400">{stats.approved_specs ?? 0}</div>
+                </div>
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1 shadow-subtle">
+                  <span className="text-[11px] text-slate-500 uppercase font-medium">Shared Previews</span>
+                  <div className="text-xl font-bold text-indigo-600 dark:text-indigo-400">{stats.shared_prototypes ?? 0}</div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'audit' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between flex-wrap gap-3">
+                <div className="relative max-w-xs w-full">
+                  <Search className="absolute left-3 top-2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Filter by action or email..."
+                    value={auditFilter}
+                    onChange={(e) => setAuditFilter(e.target.value)}
+                    className="input-enterprise pl-8 py-1.5 text-xs"
+                  />
+                </div>
+                <span className="text-xs text-slate-500 font-mono">Immutable Security &amp; Governance Log</span>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900 shadow-subtle">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800 text-slate-500 uppercase font-mono text-[10px] border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="px-4 py-3">Timestamp</th>
+                      <th className="px-4 py-3">Action</th>
+                      <th className="px-4 py-3">Actor</th>
+                      <th className="px-4 py-3">Resource</th>
+                      <th className="px-4 py-3">IP / Request ID</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
+                    {auditLogs
+                      .filter((log) => {
+                        const q = auditFilter.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          (log.action || '').toLowerCase().includes(q) ||
+                          (log.actor_email || '').toLowerCase().includes(q) ||
+                          (log.resource_type || '').toLowerCase().includes(q)
+                        );
+                      })
+                      .map((log) => (
+                        <tr key={log.id} className="hover:bg-slate-50/70 transition">
+                          <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500">
+                            {log.created_at ? new Date(log.created_at).toLocaleString() : ''}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono font-semibold text-indigo-600 dark:text-indigo-400">
+                            {log.action}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-[11px]">{log.actor_email || 'system'}</td>
+                          <td className="px-4 py-2.5 text-[11px]">
+                            {log.resource_type}{log.resource_id ? ` #${log.resource_id}` : ''}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-[10px] text-slate-400">
+                            {log.ip_address || '-'} {log.request_id ? `(${log.request_id})` : ''}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}

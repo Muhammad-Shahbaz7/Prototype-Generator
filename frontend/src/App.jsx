@@ -1,11 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
+import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import AuthModal from './components/AuthModal';
 import ProjectModal from './components/ProjectModal';
-import AdminModal from './components/AdminModal';
 import ProfileModal from './components/ProfileModal';
+import ToastContainer from './components/ToastContainer';
+import ErrorBoundary from './components/ErrorBoundary';
 import Workspace from './pages/Workspace';
 import { api } from './services/api';
+import { notify } from './utils/toast';
+
+const AdminModal = lazy(() => import('./components/AdminModal'));
+const PublicPrototypePage = lazy(() => import('./pages/PublicPrototypePage'));
 import {
   Layers,
   CheckCircle2,
@@ -21,6 +27,8 @@ import {
 } from 'lucide-react';
 
 export default function App() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [currentUser, setCurrentUser] = useState(null);
   const [projects, setProjects] = useState([]);
   const [currentProject, setCurrentProject] = useState(null);
@@ -34,12 +42,17 @@ export default function App() {
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [role, setRole] = useState('project_manager');
+  const [resetToken, setResetToken] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [runtimeConfig, setRuntimeConfig] = useState(null);
 
   // Initial token verification & admin check
   useEffect(() => {
     document.documentElement.classList.add('dark');
+    api.getSystemConfig().then((cfg) => setRuntimeConfig(cfg)).catch(() => {});
+    if (location.pathname.startsWith('/share/')) return;
 
     const verifyUser = async () => {
       if (api.token) {
@@ -64,14 +77,32 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  const getRouteProjectInfo = () => {
+    const match = location.pathname.match(/^\/projects\/(\d+)(?:\/([a-z]+))?/);
+    return {
+      routeProjectId: match ? Number(match[1]) : null,
+      routeTab: match && match[2] ? match[2] : 'requirements',
+    };
+  };
+
   const loadUserProjects = async () => {
     try {
       const projs = await api.getProjects('mine');
-      setProjects(projs || []);
-      if (projs && projs.length > 0) {
-        setCurrentProject(projs[0]);
+      const list = projs || [];
+      setProjects(list);
+      if (list.length > 0) {
+        const { routeProjectId, routeTab } = getRouteProjectInfo();
+        const matched = routeProjectId ? list.find((p) => p.id === routeProjectId) : null;
+        const selected = matched || list[0];
+        setCurrentProject(selected);
+        if (!matched) {
+          navigate(`/projects/${selected.id}/${routeTab}`, { replace: true });
+        }
       } else {
         setCurrentProject(null);
+        if (location.pathname !== '/') {
+          navigate('/', { replace: true });
+        }
       }
     } catch (err) {
       console.warn('Error loading user projects:', err);
@@ -96,6 +127,7 @@ export default function App() {
   const handleRegister = async (e) => {
     if (e) e.preventDefault();
     setErrorMsg('');
+    setInfoMsg('');
     setLoading(true);
     try {
       const res = await api.register({
@@ -113,11 +145,52 @@ export default function App() {
     }
   };
 
+  const handleForgotPassword = async (e) => {
+    if (e) e.preventDefault();
+    setErrorMsg('');
+    setInfoMsg('');
+    setLoading(true);
+    try {
+      const res = await api.forgotPassword(email);
+      if (res.reset_token) {
+        setResetToken(res.reset_token);
+        setPassword('');
+        setAuthMode('reset');
+        setInfoMsg('Reset token issued in local dev mode. Choose your new password below.');
+      } else {
+        setInfoMsg(res.message || 'If an account exists, reset instructions were sent.');
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'Could not request password reset.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (e) => {
+    if (e) e.preventDefault();
+    setErrorMsg('');
+    setInfoMsg('');
+    setLoading(true);
+    try {
+      const res = await api.resetPassword(resetToken, password);
+      setResetToken('');
+      setPassword('');
+      setAuthMode('login');
+      setInfoMsg(res.message || 'Password updated. Sign in with your new password.');
+    } catch (err) {
+      setErrorMsg(err.message || 'Could not reset password.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleLogout = () => {
     api.logout();
     setCurrentUser(null);
     setCurrentProject(null);
     setProjects([]);
+    navigate('/', { replace: true });
   };
 
   const handleCreateProject = async (projData) => {
@@ -126,10 +199,44 @@ export default function App() {
       setProjects([newProj, ...projects]);
       setCurrentProject(newProj);
       setIsProjectOpen(false);
+      navigate(`/projects/${newProj.id}/requirements`);
+      notify(`Project "${newProj.name}" initialized`, 'success');
     } catch (err) {
-      alert(err.message || 'Error creating project');
+      notify(err.message || 'Error creating project', 'error');
     }
   };
+
+  const handleSelectProject = (p) => {
+    setCurrentProject(p);
+    navigate(`/projects/${p.id}/requirements`);
+  };
+
+  const handleDeleteProject = (deletedId) => {
+    const remaining = projects.filter((p) => p.id !== deletedId);
+    setProjects(remaining);
+    if (remaining.length > 0) {
+      setCurrentProject(remaining[0]);
+      navigate(`/projects/${remaining[0].id}/requirements`, { replace: true });
+    } else {
+      setCurrentProject(null);
+      navigate('/', { replace: true });
+    }
+  };
+
+  const { routeTab } = getRouteProjectInfo();
+
+  if (location.pathname.startsWith('/share/')) {
+    return (
+      <>
+        <Suspense fallback={<div className="min-h-screen bg-[#0b0f19] text-slate-300 flex items-center justify-center text-xs">Loading preview...</div>}>
+          <Routes>
+            <Route path="/share/:token" element={<PublicPrototypePage />} />
+          </Routes>
+        </Suspense>
+        <ToastContainer />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#0b0f19] text-slate-100 flex flex-col selection:bg-indigo-600/30 selection:text-white">
@@ -137,7 +244,7 @@ export default function App() {
         currentUser={currentUser}
         currentProject={currentProject}
         projects={projects}
-        onSelectProject={(p) => setCurrentProject(p)}
+        onSelectProject={handleSelectProject}
         onNewProject={() => setIsProjectOpen(true)}
         onOpenAuth={() => setIsAuthOpen(true)}
         onLogout={handleLogout}
@@ -148,14 +255,21 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
         {currentUser ? (
           currentProject ? (
-            <Workspace
-              project={currentProject}
-              currentUser={currentUser}
-              onUpdateProject={(updated) => {
-                setCurrentProject(updated);
-                setProjects(projects.map(p => p.id === updated.id ? updated : p));
-              }}
-            />
+            <ErrorBoundary onReset={loadUserProjects}>
+              <Workspace
+                project={currentProject}
+                currentUser={currentUser}
+                initialTab={routeTab}
+                onTabChange={(tabId) => {
+                  navigate(`/projects/${currentProject.id}/${tabId}`, { replace: true });
+                }}
+                onUpdateProject={(updated) => {
+                  setCurrentProject(updated);
+                  setProjects(projects.map(p => p.id === updated.id ? updated : p));
+                }}
+                onDeleteProject={handleDeleteProject}
+              />
+            </ErrorBoundary>
           ) : (
             /* Logged in state with no projects */
             <div className="max-w-3xl mx-auto py-12 space-y-8 animate-in fade-in duration-200">
@@ -191,19 +305,15 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300">
-                    No active projects assigned yet. Initialize a sandbox project below to explore the data models, ERD diagram, and interactive prototype.
+                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    No active projects assigned yet. Ask a <strong>Project Manager</strong> or <strong>Administrator</strong> to assign your account email (<span className="font-mono">{currentUser.email}</span>) via the project&apos;s <strong>Team Access</strong> panel.
                   </div>
 
                   <button
-                    onClick={() => handleCreateProject({
-                      name: 'Fleet & Logistics Management',
-                      category: 'Logistics & Fleet Operations',
-                      description: 'Developer sandbox workspace with relational database schema and interactive prototype.'
-                    })}
+                    onClick={loadUserProjects}
                     className="btn-primary px-6 py-2.5 rounded-xl text-xs font-semibold"
                   >
-                    Initialize Sandbox Demo Project
+                    Refresh Assigned Projects
                   </button>
                 </div>
               ) : (
@@ -231,11 +341,13 @@ export default function App() {
                   </div>
 
                   <div 
-                    onClick={() => handleCreateProject({
-                      name: 'Fleet Logistics & Freight Portal',
-                      category: 'Logistics & Supply Chain',
-                      description: 'Multi-tenant logistics management with vehicle GPS tracking and fleet dispatch.'
-                    })}
+                    onClick={() => handleCreateProject(
+                      runtimeConfig?.starter_templates?.[0] || {
+                        name: 'Enterprise Cloud Workspace',
+                        category: 'Enterprise Software',
+                        description: 'Multi-role enterprise platform with RBAC, analytics, and automated compliance.',
+                      }
+                    )}
                     className="glass-card-interactive rounded-3xl p-6 space-y-3.5 group"
                   >
                     <div className="h-12 w-12 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 flex items-center justify-center text-blue-600 dark:text-blue-400 group-hover:scale-105 group-hover:bg-blue-600 group-hover:text-white transition shadow-xs">
@@ -278,14 +390,14 @@ export default function App() {
               <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
                 <button
                   type="button"
-                  onClick={() => { setAuthMode('login'); setErrorMsg(''); }}
+                  onClick={() => { setAuthMode('login'); setErrorMsg(''); setInfoMsg(''); }}
                   className={`py-2 font-bold rounded-lg transition-all ${authMode === 'login' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'}`}
                 >
                   Sign In
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setAuthMode('register'); setErrorMsg(''); }}
+                  onClick={() => { setAuthMode('register'); setErrorMsg(''); setInfoMsg(''); }}
                   className={`py-2 font-bold rounded-lg transition-all ${authMode === 'register' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'}`}
                 >
                   Create Account
@@ -298,7 +410,24 @@ export default function App() {
                 </div>
               )}
 
-              <form onSubmit={authMode === 'login' ? handleLogin : handleRegister} className="space-y-4">
+              {infoMsg && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-700 font-medium">
+                  {infoMsg}
+                </div>
+              )}
+
+              <form
+                onSubmit={
+                  authMode === 'login'
+                    ? handleLogin
+                    : authMode === 'register'
+                    ? handleRegister
+                    : authMode === 'forgot'
+                    ? handleForgotPassword
+                    : handleResetPassword
+                }
+                className="space-y-4"
+              >
                 {authMode === 'register' && (
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Full Name</label>
@@ -307,7 +436,7 @@ export default function App() {
                       <input
                         type="text"
                         required
-                        placeholder="Sarah Connor"
+                        placeholder="Enter your full name"
                         value={fullName}
                         onChange={(e) => setFullName(e.target.value)}
                         className="input-enterprise pl-9"
@@ -316,35 +445,67 @@ export default function App() {
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Email Address</label>
-                  <div className="relative">
-                    <Mail className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                    <input
-                      type="email"
-                      required
-                      placeholder="name@company.com"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      className="input-enterprise pl-9"
-                    />
+                {authMode !== 'reset' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Email Address</label>
+                    <div className="relative">
+                      <Mail className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                      <input
+                        type="email"
+                        required
+                        placeholder="name@company.com"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        className="input-enterprise pl-9"
+                      />
+                    </div>
                   </div>
-                </div>
+                )}
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Password</label>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                {authMode === 'reset' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Reset Token</label>
                     <input
-                      type="password"
+                      type="text"
                       required
-                      placeholder="••••••••"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="input-enterprise pl-9"
+                      placeholder="Paste reset token"
+                      value={resetToken}
+                      onChange={(e) => setResetToken(e.target.value)}
+                      className="input-enterprise font-mono text-xs"
                     />
                   </div>
-                </div>
+                )}
+
+                {authMode !== 'forgot' && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {authMode === 'reset' ? 'New Password' : 'Password'}
+                      </label>
+                      {authMode === 'login' && (
+                        <button
+                          type="button"
+                          onClick={() => { setAuthMode('forgot'); setErrorMsg(''); setInfoMsg(''); }}
+                          className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                        >
+                          Forgot password?
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <Lock className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        placeholder="••••••••"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        className="input-enterprise pl-9"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {authMode === 'register' && (
                   <div>
@@ -387,8 +548,35 @@ export default function App() {
                   disabled={loading}
                   className="btn-primary w-full py-2.5 rounded-xl text-xs font-semibold shadow-md"
                 >
-                  {loading ? 'Authenticating...' : authMode === 'login' ? 'Sign In to Studio' : 'Create Account'}
+                  {loading
+                    ? 'Please wait...'
+                    : authMode === 'login'
+                    ? 'Sign In to Studio'
+                    : authMode === 'register'
+                    ? 'Create Account'
+                    : authMode === 'forgot'
+                    ? 'Request Reset Token'
+                    : 'Reset Password'}
                 </button>
+
+                {(authMode === 'forgot' || authMode === 'reset') && (
+                  <div className="flex items-center justify-between pt-1 text-[11px] text-slate-500">
+                    <button
+                      type="button"
+                      onClick={() => { setAuthMode(authMode === 'forgot' ? 'reset' : 'forgot'); setErrorMsg(''); }}
+                      className="text-indigo-500 hover:underline font-medium"
+                    >
+                      {authMode === 'forgot' ? 'Have a reset token?' : 'Request a new token'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setAuthMode('login'); setErrorMsg(''); setInfoMsg(''); }}
+                      className="hover:text-slate-300 font-medium"
+                    >
+                      Back to Sign In
+                    </button>
+                  </div>
+                )}
               </form>
             </div>
           </div>
@@ -399,20 +587,26 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="flex items-center space-x-2">
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="text-slate-200 font-semibold">ProtoGen Cloud Enterprise</span>
+            <span className="text-slate-200 font-semibold">
+              {runtimeConfig?.brand_name || 'ProtoGen'} Enterprise Cloud ({runtimeConfig?.data_residency_region || 'Cloud Ready'})
+            </span>
           </div>
           <div>
-            &copy; 2026 ProtoGen. Enterprise Requirements-to-Prototype Engine.
+            &copy; {new Date().getFullYear()} {runtimeConfig?.brand_name || 'ProtoGen'}. {runtimeConfig?.brand_tagline || 'Enterprise Requirements-to-Prototype Engine'}.
           </div>
         </div>
       </footer>
 
       {/* Modals */}
-      <AdminModal
-        isOpen={isAdminOpen}
-        onClose={() => setIsAdminOpen(false)}
-        onRefreshProjects={loadUserProjects}
-      />
+      <Suspense fallback={null}>
+        {isAdminOpen && (
+          <AdminModal
+            isOpen={isAdminOpen}
+            onClose={() => setIsAdminOpen(false)}
+            onRefreshProjects={loadUserProjects}
+          />
+        )}
+      </Suspense>
 
       <ProfileModal
         isOpen={isProfileOpen}
@@ -442,6 +636,8 @@ export default function App() {
           loadUserProjects();
         }}
       />
+
+      <ToastContainer />
     </div>
   );
 }

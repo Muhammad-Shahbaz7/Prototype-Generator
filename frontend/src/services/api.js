@@ -3,19 +3,66 @@ const API_BASE = '/api/v1';
 class ApiService {
   constructor() {
     this.token = localStorage.getItem('token') || null;
+    this.refreshToken = localStorage.getItem('refresh_token') || null;
+    this._refreshPromise = null;
   }
 
-  setToken(token) {
+  setToken(token, refreshToken = undefined) {
     this.token = token;
     if (token) {
       localStorage.setItem('token', token);
     } else {
       localStorage.removeItem('token');
     }
+    if (refreshToken !== undefined) {
+      this.refreshToken = refreshToken;
+      if (refreshToken) {
+        localStorage.setItem('refresh_token', refreshToken);
+      } else {
+        localStorage.removeItem('refresh_token');
+      }
+    }
+  }
+
+  async refreshAccessToken() {
+    if (!this.refreshToken) return false;
+    if (!this._refreshPromise) {
+      this._refreshPromise = fetch(`${API_BASE}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: this.refreshToken }),
+      })
+        .then(async (res) => {
+          if (!res.ok) return false;
+          const data = await res.json();
+          if (data.access_token) {
+            this.setToken(data.access_token, data.refresh_token || null);
+            return true;
+          }
+          return false;
+        })
+        .catch(() => false)
+        .finally(() => {
+          this._refreshPromise = null;
+        });
+    }
+    return this._refreshPromise;
   }
 
   logout() {
-    this.setToken(null);
+    const activeToken = this.token;
+    const activeRefresh = this.refreshToken;
+    this.setToken(null, null);
+    if (activeToken) {
+      fetch(`${API_BASE}/auth/logout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({ refresh_token: activeRefresh }),
+      }).catch(() => {});
+    }
   }
 
   getHeaders() {
@@ -41,7 +88,10 @@ class ApiService {
       });
 
       if (response.status === 401 && !endpoint.startsWith('/auth/')) {
-        this.setToken(null);
+        if (!options._retried && (await this.refreshAccessToken())) {
+          return this.request(endpoint, { ...options, _retried: true });
+        }
+        this.setToken(null, null);
         throw new Error('Session expired or not authenticated. Please log in.');
       }
 
@@ -89,8 +139,22 @@ class ApiService {
       method: 'POST',
       body: JSON.stringify(data),
     });
-    if (res.access_token) this.setToken(res.access_token);
+    if (res.access_token) this.setToken(res.access_token, res.refresh_token || null);
     return res;
+  }
+
+  async forgotPassword(email) {
+    return this.request('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  async resetPassword(token, newPassword) {
+    return this.request('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, new_password: newPassword }),
+    });
   }
 
   async login(email, password) {
@@ -125,7 +189,7 @@ class ApiService {
       }
 
       const data = await res.json();
-      if (data.access_token) this.setToken(data.access_token);
+      if (data.access_token) this.setToken(data.access_token, data.refresh_token || null);
       return data;
     } catch (err) {
       if (err.message?.includes('Failed to fetch') || err.name === 'TypeError') {
@@ -183,6 +247,36 @@ class ApiService {
     return this.request(`/projects/${id}`);
   }
 
+  async updateProject(id, data) {
+    return this.request(`/projects/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async deleteProject(id) {
+    return this.request(`/projects/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async getProjectMembers(projectId) {
+    return this.request(`/projects/${projectId}/members`);
+  }
+
+  async addProjectMember(projectId, email, role = 'developer') {
+    return this.request(`/projects/${projectId}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ email, role }),
+    });
+  }
+
+  async removeProjectMember(projectId, userId) {
+    return this.request(`/projects/${projectId}/members/${userId}`, {
+      method: 'DELETE',
+    });
+  }
+
   // Requirements
   async getRequirements(projectId) {
     return this.request(`/requirements/${projectId}`);
@@ -230,6 +324,13 @@ class ApiService {
 
   async getUserStories(projectId) {
     return this.request(`/projects/${projectId}/stories`);
+  }
+
+  async updateUserStory(projectId, storyId, data) {
+    return this.request(`/projects/${projectId}/stories/${storyId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
   }
 
   async generateDatabase(projectId) {
@@ -301,6 +402,151 @@ class ApiService {
     return this.request(`/projects/${projectId}/versions/${versionNumber}/restore`, {
       method: 'POST',
     });
+  }
+
+  async enablePrototypeShare(projectId) {
+    return this.request(`/projects/${projectId}/prototype/share`, {
+      method: 'POST',
+    });
+  }
+
+  async disablePrototypeShare(projectId) {
+    return this.request(`/projects/${projectId}/prototype/share`, {
+      method: 'DELETE',
+    });
+  }
+
+  async getSharedPrototype(shareToken) {
+    return this.request(`/public/prototypes/${shareToken}`);
+  }
+
+  async getSharedPrototypeComments(shareToken) {
+    return this.request(`/public/prototypes/${shareToken}/comments`);
+  }
+
+  async addSharedPrototypeComment(shareToken, guestName, body) {
+    return this.request(`/public/prototypes/${shareToken}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ guest_name: guestName, body }),
+    });
+  }
+
+  async updatePrototypeScreens(projectId, screens, summary = 'Visual screen customization') {
+    return this.request(`/projects/${projectId}/prototype/screens`, {
+      method: 'PUT',
+      body: JSON.stringify({ screens, summary }),
+    });
+  }
+
+  async runFullPipelineStream(projectId, onEvent) {
+    const response = await fetch(`${API_BASE}/projects/${projectId}/ai/pipeline/stream`, {
+      method: 'POST',
+      headers: {
+        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+      },
+    });
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({ detail: 'Streaming pipeline failed' }));
+      throw new Error(err.detail || `Pipeline error (${response.status})`);
+    }
+    if (!response.body) {
+      throw new Error('Streaming response body unavailable');
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop() || '';
+      for (const frame of frames) {
+        const line = frame.split('\n').find((l) => l.startsWith('data: '));
+        if (line) {
+          const parsed = JSON.parse(line.slice(6));
+          if (onEvent) onEvent(parsed);
+          if (parsed.status === 'error') {
+            throw new Error(parsed.message || 'Pipeline failed');
+          }
+        }
+      }
+    }
+  }
+
+  async getProjectComments(projectId) {
+    return this.request(`/projects/${projectId}/comments`);
+  }
+
+  async addProjectComment(projectId, section, body) {
+    return this.request(`/projects/${projectId}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ section, body }),
+    });
+  }
+
+  async toggleCommentResolved(projectId, commentId) {
+    return this.request(`/projects/${projectId}/comments/${commentId}/resolve`, {
+      method: 'PATCH',
+    });
+  }
+
+  async approveProjectSpec(projectId, note = '') {
+    return this.request(`/projects/${projectId}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    });
+  }
+
+  async getAuditLogs(params = {}) {
+    const query = new URLSearchParams();
+    if (params.action) query.set('action', params.action);
+    if (params.resource_type) query.set('resource_type', params.resource_type);
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return this.request(`/auth/audit-logs${qs}`);
+  }
+
+  async getProjectActivity(projectId) {
+    return this.request(`/projects/${projectId}/activity`);
+  }
+
+  async getProjectJobs(projectId) {
+    return this.request(`/projects/${projectId}/jobs`);
+  }
+
+  async listOrganizations() {
+    return this.request('/orgs/');
+  }
+
+  async createOrganization(data) {
+    return this.request('/orgs/', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async prepareGitHubPush(projectId, payload) {
+    return this.request(`/projects/${projectId}/integrations/github-push`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async syncStoriesToJira(projectId, payload) {
+    return this.request(`/projects/${projectId}/integrations/jira-sync`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getSystemConfig() {
+    return this.request('/system/config');
+  }
+
+  async getProjectTraceability(projectId) {
+    return this.request(`/projects/${projectId}/traceability`);
   }
 }
 

@@ -110,10 +110,26 @@ npm run dev
 
 ## 🐳 Docker Deployment
 
-To launch the complete multi-container stack (PostgreSQL, FastAPI, and React) in a single command:
+To launch the complete multi-container stack (PostgreSQL, FastAPI, and React behind Nginx reverse proxy) in a single command:
 
 ```bash
 docker-compose up --build
+```
+
+---
+
+## 🧪 Database Migrations & Automated Tests
+
+```bash
+# Run Alembic migrations (from backend/)
+cd backend
+alembic upgrade head
+
+# Run backend test suite (from repository root)
+DATABASE_URL="sqlite:///:memory:" python -m unittest discover -s backend/tests -p "test_*.py" -v
+
+# Build frontend production bundle
+cd frontend && npm run build
 ```
 
 ---

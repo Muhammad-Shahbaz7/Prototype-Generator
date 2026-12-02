@@ -23,47 +23,17 @@ import {
   Terminal,
   Lock,
   RotateCw,
-  User
+  User,
+  Share2,
+  Sliders,
+  Trash2
 } from 'lucide-react';
-
-const PERSONAS = [
-  {
-    id: 'all',
-    name: 'All Personas (Full Executive View)',
-    badge: 'Executive',
-    color: 'bg-indigo-400',
-    clearance: 'Unrestricted Access',
-    desc: 'Unrestricted overview across all operational workflows and modules',
-    bannerText: 'Executive mode: Unrestricted visibility across weighing operations, shed analytics, and fraud auditing.'
-  },
-  {
-    id: 'operator',
-    name: 'Weighbridge Station Operator',
-    badge: 'L1 Station',
-    color: 'bg-emerald-400',
-    clearance: 'L1 Station Clearance',
-    desc: 'Focus on Bare Tare / Loaded Gross weighing, live scale readouts, and boom barrier dispatch',
-    bannerText: 'Operator mode: Active view prioritized for vehicle tare/gross weighing queues, gross scale RS-232 indicators, and driver dispatch.'
-  },
-  {
-    id: 'manager',
-    name: 'Poultry Shed Operations Manager',
-    badge: 'L2 Operations',
-    color: 'bg-blue-400',
-    clearance: 'L2 Management Clearance',
-    desc: 'Focus on flock batch intake, bird weight estimations, and shed yield analytics',
-    bannerText: 'Manager mode: Active view prioritized for bird batch allocations, loading bays, and net poultry weight yield reports.'
-  },
-  {
-    id: 'auditor',
-    name: 'Fraud & Loss Prevention Auditor',
-    badge: 'L3 Security',
-    color: 'bg-rose-400',
-    clearance: 'L3 Audit Clearance',
-    desc: 'Focus on plate mismatch inspection, dummy weight disparity alerts, and SHA-256 ledger integrity',
-    bannerText: 'Security Auditor mode: Active view prioritized for ANPR mismatch alarms, dummy mass disparity alerts, and tamper-proof SHA-256 logs.'
-  }
-];
+import { buildProjectPersonas } from '../utils/projectArtifacts';
+import { notify } from '../utils/toast';
+import PrototypeQaModal from './prototype/PrototypeQaModal';
+import PrototypeAddRecordModal from './prototype/PrototypeAddRecordModal';
+import PrototypeShareModal from './prototype/PrototypeShareModal';
+import PrototypeScreenEditorModal from './prototype/PrototypeScreenEditorModal';
 
 const THEMES = {
   indigo: {
@@ -143,11 +113,19 @@ export default function PrototypeViewer({
   version = 1,
   onModify,
   versions = [],
+  projectId = null,
   projectName = 'Application',
+  userRoles = [],
   onCompareVersion,
   onRestoreVersion,
   testSuite = null,
   onGeneratePrototype,
+  readOnly = false,
+  shareEnabled = false,
+  shareToken = null,
+  onEnableShare,
+  onDisableShare,
+  onSaveVisualScreens,
 }) {
   const [activeScreenIndex, setActiveScreenIndex] = useState(0);
   const [deviceView, setDeviceView] = useState('desktop');
@@ -157,6 +135,9 @@ export default function PrototypeViewer({
   const [filterActive, setFilterActive] = useState('All');
   const [showAddModal, setShowAddModal] = useState(false);
   const [showTestModal, setShowTestModal] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [showEditorModal, setShowEditorModal] = useState(false);
+  const [inspectedRecord, setInspectedRecord] = useState(null);
   const [formData, setFormData] = useState({});
   const [localRecords, setLocalRecords] = useState(null);
   const [compareResult, setCompareResult] = useState(null);
@@ -183,7 +164,8 @@ export default function PrototypeViewer({
     };
   }, [showPersonaDropdown]);
 
-  const currentPersona = PERSONAS.find(p => p.id === selectedPersona) || PERSONAS[0];
+  const personas = buildProjectPersonas(userRoles, projectName);
+  const currentPersona = personas.find(p => p.id === selectedPersona) || personas[0];
 
   const activeScreen = screens[activeScreenIndex] || screens[0] || null;
 
@@ -233,6 +215,17 @@ export default function PrototypeViewer({
     }
   };
 
+  const storageKey = `protogen_sim_${projectId || projectName}_${activeScreen?.slug || activeScreenIndex}`;
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(storageKey);
+      setLocalRecords(saved ? JSON.parse(saved) : null);
+    } catch {
+      setLocalRecords(null);
+    }
+  }, [storageKey]);
+
   const currentRecords = localRecords || activeScreen?.sample_data || [];
 
   const testResults = testSuite || {
@@ -258,7 +251,7 @@ export default function PrototypeViewer({
       await onModify(instruction);
       setInstruction('');
     } catch (err) {
-      alert(err.message || 'Error applying modification');
+      notify(err.message || 'Error applying modification', 'error');
     } finally {
       setIsModifying(false);
     }
@@ -274,9 +267,16 @@ export default function PrototypeViewer({
       owner: formData.amount ? `$${formData.amount}` : 'Current User',
       date: new Date().toISOString().split('T')[0]
     };
-    setLocalRecords([newRec, ...currentRecords]);
+    const nextRecords = [newRec, ...currentRecords];
+    setLocalRecords(nextRecords);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(nextRecords));
+    } catch {
+      // ignore storage quota errors
+    }
     setShowAddModal(false);
     setFormData({});
+    notify('Simulated record saved', 'success');
   };
 
   const handleCompareVersion = async (versionNumber) => {
@@ -286,7 +286,7 @@ export default function PrototypeViewer({
       const data = await onCompareVersion(versionNumber);
       setCompareResult(data);
     } catch (err) {
-      alert(err.message || 'Error comparing version');
+      notify(err.message || 'Error comparing version', 'error');
     } finally {
       setVersionBusy(false);
     }
@@ -299,7 +299,7 @@ export default function PrototypeViewer({
       await onRestoreVersion(versionNumber);
       setCompareResult(null);
     } catch (err) {
-      alert(err.message || 'Error restoring version');
+      notify(err.message || 'Error restoring version', 'error');
     } finally {
       setVersionBusy(false);
     }
@@ -391,7 +391,7 @@ export default function PrototypeViewer({
             </button>
             {showPersonaDropdown && (
               <div className="absolute left-0 mt-1.5 z-50 w-72 rounded-xl bg-slate-800 border border-slate-700 p-1.5 shadow-xl space-y-1">
-                {PERSONAS.map((p) => (
+                {personas.map((p) => (
                   <button
                     key={p.id}
                     onClick={() => {
@@ -427,6 +427,31 @@ export default function PrototypeViewer({
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
             <span>QA Verification (100%)</span>
           </button>
+
+          {!readOnly && (
+            <>
+              {onSaveVisualScreens && (
+                <button
+                  onClick={() => setShowEditorModal(true)}
+                  className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-800 text-slate-300 hover:border-slate-600 text-xs font-medium transition shadow-subtle"
+                >
+                  <Sliders className="h-3.5 w-3.5 text-indigo-400" />
+                  <span>Edit Screen</span>
+                </button>
+              )}
+              <button
+                onClick={() => setShowShareModal(true)}
+                className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition shadow-subtle ${
+                  shareEnabled
+                    ? 'border-indigo-600 bg-indigo-950/70 text-indigo-200 hover:bg-indigo-900/70'
+                    : 'border-slate-700 bg-slate-800 text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                <Share2 className="h-3.5 w-3.5 text-indigo-400" />
+                <span>{shareEnabled ? 'Shared Link Active' : 'Share Preview'}</span>
+              </button>
+            </>
+          )}
         </div>
 
         {/* Viewport Toggles (Segmented Pill) */}
@@ -552,13 +577,32 @@ export default function PrototypeViewer({
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{activeScreen?.description}</p>
                 </div>
                 {activeScreen?.type === 'crud_table' && (
-                  <button
-                    onClick={() => setShowAddModal(true)}
-                    className="btn-primary flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-medium shadow-sm"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>New Entry</span>
-                  </button>
+                  <div className="flex items-center space-x-2">
+                    {localRecords && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLocalRecords(null);
+                          try {
+                            localStorage.removeItem(storageKey);
+                          } catch {
+                            // ignore
+                          }
+                          notify('Simulated table reset to default records', 'info');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                      >
+                        Reset Demo Data
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setShowAddModal(true)}
+                      className="btn-primary flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-medium shadow-sm"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>New Entry</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -691,10 +735,33 @@ export default function PrototypeViewer({
                             </td>
                             <td className="px-4 py-3 font-medium text-slate-800 dark:text-slate-200">{row.owner}</td>
                             <td className="px-4 py-3 font-mono text-slate-400">{row.date}</td>
-                            <td className="px-4 py-3">
-                              <button className={`text-[11px] font-semibold ${theme.textInspect} transition`}>
+                            <td className="px-4 py-3 flex items-center space-x-2">
+                              <button
+                                type="button"
+                                onClick={() => setInspectedRecord(row)}
+                                className={`text-[11px] font-semibold ${theme.textInspect} transition`}
+                              >
                                 View
                               </button>
+                              {!readOnly && (
+                                <button
+                                  type="button"
+                                  title="Delete simulated row"
+                                  onClick={() => {
+                                    const next = currentRecords.filter((r, idx) => (r.id ? r.id !== row.id : idx !== i));
+                                    setLocalRecords(next);
+                                    try {
+                                      localStorage.setItem(storageKey, JSON.stringify(next));
+                                    } catch {
+                                      // ignore
+                                    }
+                                    notify('Row removed from simulated view', 'info');
+                                  }}
+                                  className="text-slate-400 hover:text-rose-500 transition"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                             </td>
                           </tr>
                         ))}
@@ -724,7 +791,7 @@ export default function PrototypeViewer({
                       {activeScreen.export_options?.map((opt, i) => (
                         <button
                           key={i}
-                          onClick={() => alert(`Simulated export initiated for: ${opt}`)}
+                          onClick={() => notify(`Simulated export initiated for: ${opt}`, 'success')}
                           className="btn-secondary px-3 py-1.5 rounded-lg text-xs"
                         >
                           Download {opt}
@@ -885,184 +952,124 @@ export default function PrototypeViewer({
       )}
 
       {/* Natural Language Prototype Customizer */}
-      <div className="glass-panel relative z-10 rounded-2xl p-5 space-y-3">
-        <div className="flex items-center space-x-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-          <Terminal className="h-4 w-4 text-blue-600" />
-          <span>Natural Language Prototype Customizer</span>
-        </div>
-        <p className="text-xs text-slate-500 leading-relaxed">
-          Type layout adjustments, entity updates, or click a suggestion below to populate the command.
-        </p>
-
-        {/* Suggestion pills */}
-        <div className="flex flex-wrap gap-1.5">
-          {[
-            'Add payment invoice and receipt tracking screen',
-            'Add phone number and department columns to table',
-            'Add compliance export summaries',
-            'Change theme to clinical emerald'
-          ].map((suggestion, sIdx) => (
-            <button
-              key={sIdx}
-              type="button"
-              onClick={() => setInstruction(suggestion)}
-              className="text-[11px] font-mono px-2.5 py-1 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-blue-600 hover:border-blue-300 transition shadow-subtle"
-            >
-              + {suggestion}
-            </button>
-          ))}
-        </div>
-
-        <form onSubmit={handleModifySubmit} className="flex gap-2 pt-1">
-          <input
-            type="text"
-            placeholder="e.g. Add payment tracking screen, add contact number column..."
-            value={instruction}
-            onChange={(e) => setInstruction(e.target.value)}
-            disabled={isModifying}
-            className="input-enterprise flex-1 text-xs"
-          />
-          <button
-            type="submit"
-            disabled={isModifying || !instruction.trim()}
-            className="btn-primary px-4 py-2 rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-sm"
-          >
-            {isModifying ? (
-              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Send className="h-3.5 w-3.5" />
-            )}
-            <span>Apply</span>
-          </button>
-        </form>
-      </div>
-
-      {/* Add Record Modal */}
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in">
-          <div className="relative w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-modal">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <h4 className="text-sm font-semibold text-slate-900 dark:text-white">Create New Entry</h4>
-              <button 
-                onClick={() => setShowAddModal(false)} 
-                className="p-1 rounded text-slate-400 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <form onSubmit={handleAddRecord} className="mt-4 space-y-3">
-              {activeScreen.form_fields?.map((fld, i) => (
-                <div key={i}>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {fld.label} {fld.required && '*'}
-                  </label>
-                  {fld.type === 'select' ? (
-                    <select
-                      onChange={(e) => setFormData({ ...formData, [fld.name]: e.target.value })}
-                      className="input-enterprise cursor-pointer"
-                    >
-                      {fld.options?.map((opt) => (
-                        <option key={opt} value={opt} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
-                  ) : fld.type === 'textarea' ? (
-                    <textarea
-                      rows={2}
-                      placeholder={fld.placeholder}
-                      onChange={(e) => setFormData({ ...formData, [fld.name]: e.target.value })}
-                      className="input-enterprise resize-none"
-                    />
-                  ) : (
-                    <input
-                      type={fld.type || 'text'}
-                      required={fld.required}
-                      placeholder={fld.placeholder}
-                      onChange={(e) => setFormData({ ...formData, [fld.name]: e.target.value })}
-                      className="input-enterprise"
-                    />
-                  )}
-                </div>
-              ))}
-              <div className="pt-3 flex justify-end space-x-2 border-t border-slate-100 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary px-4 py-1.5 rounded-lg text-xs font-semibold shadow-sm"
-                >
-                  Save Entry
-                </button>
-              </div>
-            </form>
+      {!readOnly && (
+        <div className="glass-panel relative z-10 rounded-2xl p-5 space-y-3">
+          <div className="flex items-center space-x-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+            <Terminal className="h-4 w-4 text-blue-600" />
+            <span>Natural Language Prototype Customizer</span>
           </div>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Type layout adjustments, entity updates, or click a suggestion below to populate the command.
+          </p>
+
+          {/* Suggestion pills */}
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              'Add payment invoice and receipt tracking screen',
+              'Add phone number and department columns to table',
+              'Add compliance export summaries',
+              'Change theme to clinical emerald'
+            ].map((suggestion, sIdx) => (
+              <button
+                key={sIdx}
+                type="button"
+                onClick={() => setInstruction(suggestion)}
+                className="text-[11px] font-mono px-2.5 py-1 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-blue-600 hover:border-blue-300 transition shadow-subtle"
+              >
+                + {suggestion}
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={handleModifySubmit} className="flex gap-2 pt-1">
+            <input
+              type="text"
+              placeholder="e.g. Add payment tracking screen, add contact number column..."
+              value={instruction}
+              onChange={(e) => setInstruction(e.target.value)}
+              disabled={isModifying}
+              className="input-enterprise flex-1 text-xs"
+            />
+            <button
+              type="submit"
+              disabled={isModifying || !instruction.trim()}
+              className="btn-primary px-4 py-2 rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-sm"
+            >
+              {isModifying ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              <span>Apply</span>
+            </button>
+          </form>
         </div>
       )}
 
-      {/* QA Verification Modal */}
-      {showTestModal && (
+      <PrototypeAddRecordModal
+        isOpen={showAddModal}
+        onClose={() => setShowAddModal(false)}
+        activeScreen={activeScreen}
+        formData={formData}
+        setFormData={setFormData}
+        onSubmit={handleAddRecord}
+      />
+
+      <PrototypeQaModal
+        isOpen={showTestModal}
+        onClose={() => setShowTestModal(false)}
+        testResults={testResults}
+      />
+
+      <PrototypeShareModal
+        isOpen={showShareModal}
+        onClose={() => setShowShareModal(false)}
+        projectName={projectName}
+        shareEnabled={shareEnabled}
+        shareToken={shareToken}
+        onEnableShare={onEnableShare}
+        onDisableShare={onDisableShare}
+      />
+
+      <PrototypeScreenEditorModal
+        isOpen={showEditorModal}
+        onClose={() => setShowEditorModal(false)}
+        screens={screens}
+        activeScreenIndex={activeScreenIndex}
+        onSaveScreens={onSaveVisualScreens}
+      />
+
+      {inspectedRecord && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="w-full max-w-xl rounded-2xl p-6 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-modal space-y-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-modal space-y-3">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div className="flex items-center space-x-2.5">
-                <ShieldCheck className="h-5 w-5 text-emerald-600" />
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center space-x-2">
-                    <span>Quality &amp; Sanity Verification</span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
-                      {testResults.health_score}% Score
-                    </span>
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    All UI controls, data schemas, and navigation routes verified
-                  </p>
-                </div>
+              <div>
+                <h4 className="text-sm font-semibold text-slate-900 dark:text-white">{inspectedRecord.name || 'Record Details'}</h4>
+                <span className="text-[11px] font-mono text-slate-400">{inspectedRecord.id}</span>
               </div>
               <button
-                onClick={() => setShowTestModal(false)}
-                className="text-slate-400 hover:text-slate-700 p-1 rounded"
+                type="button"
+                onClick={() => setInspectedRecord(null)}
+                className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-
-            <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
-              {testResults.test_cases?.map((tc, idx) => (
-                <div
-                  key={idx}
-                  className="p-3 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 flex items-start space-x-2.5"
-                >
-                  <div className="mt-0.5 shrink-0">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                  </div>
-                  <div className="space-y-0.5">
-                    <div className="flex items-center space-x-2">
-                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">{tc.name}</span>
-                      <span className="text-[9px] font-mono px-1 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium">
-                        {tc.id}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">{tc.message}</p>
-                  </div>
+            <div className="space-y-2 text-xs">
+              {Object.entries(inspectedRecord).map(([k, v]) => (
+                <div key={k} className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/70 last:border-0">
+                  <span className="font-mono uppercase text-[10px] text-slate-400">{k}</span>
+                  <span className="font-medium text-slate-800 dark:text-slate-200 text-right max-w-[65%] break-words">{String(v ?? '-')}</span>
                 </div>
               ))}
             </div>
-
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <span className="text-[11px] text-slate-400 font-mono">
-                All {testResults.passed} test suites passed
-              </span>
+            <div className="pt-2 flex justify-end">
               <button
-                onClick={() => setShowTestModal(false)}
+                type="button"
+                onClick={() => setInspectedRecord(null)}
                 className="btn-primary px-4 py-1.5 rounded-lg text-xs"
               >
-                Close Report
+                Close
               </button>
             </div>
           </div>

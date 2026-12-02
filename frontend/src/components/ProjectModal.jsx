@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X, FolderPlus } from 'lucide-react';
+import { notify } from '../utils/toast';
 
 export default function ProjectModal({ isOpen, onClose, onCreate }) {
   const [name, setName] = useState('');
@@ -19,7 +20,7 @@ export default function ProjectModal({ isOpen, onClose, onCreate }) {
       setDescription('');
       onClose();
     } catch (err) {
-      alert(err.message || 'Error creating project');
+      notify(err.message || 'Error creating project', 'error');
     } finally {
       setIsSubmitting(false);
     }

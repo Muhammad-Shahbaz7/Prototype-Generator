@@ -13,21 +13,62 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d prototype_generator"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: protogen_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     container_name: protogen_backend
     restart: always
     environment:
-      DATABASE_URL: postgresql://postgres:postgrespassword@db:5432/prototype_generator
-      SECRET_KEY: change-this-to-a-very-secure-random-key-in-production
-      AI_PROVIDER: mock
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      ALLOW_SQLITE_FALLBACK: ${ALLOW_SQLITE_FALLBACK:-false}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgrespassword@db:5432/prototype_generator}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      SECRET_KEY: ${SECRET_KEY:-replace-with-64-char-random-secret-before-production-launch}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      AI_PROVIDER: ${AI_PROVIDER:-mock}
+      AI_FALLBACK_PROVIDER: ${AI_FALLBACK_PROVIDER:-}
+      AI_MODEL_NAME: ${AI_MODEL_NAME:-gemini-1.5-flash}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@protogen.local}
+      BRAND_NAME: ${BRAND_NAME:-ProtoGen}
+      DEFAULT_CURRENCY: ${DEFAULT_CURRENCY:-AED}
+      DATA_RESIDENCY_REGION: ${DATA_RESIDENCY_REGION:-me-central-1 (UAE)}
     ports:
       - "8000:8000"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
 
   frontend:
     build:
@@ -38,7 +79,8 @@ services:
     ports:
       - "5173:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
 volumes:
   postgres_data:

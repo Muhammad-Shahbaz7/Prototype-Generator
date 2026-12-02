@@ -1,21 +1,63 @@
+import json
+import secrets
 from typing import Any, List, Dict, Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
+from backend.app.core.config import settings
 from backend.app.core.database import get_db
 from backend.app.models import (
+    GenerationJob,
+    Organization,
     Project, Requirement, SoftwareModule, UserStory, 
     DatabaseSchema, Prototype, PrototypeVersion, AIInteractionHistory, 
-    User, ProjectStatus
+    User, ProjectStatus, UserRole
 )
 from backend.app.api.deps import get_current_user, get_project_for_user
+from backend.app.schemas.project import GenerationJobOut
 from backend.app.services.ai_service import ai_service
+from backend.app.services.audit import record_audit_event
 
 router = APIRouter()
 
+
+def _enforce_project_token_budget(db: Session, project: Project) -> None:
+    """Ensure cumulative project LLM token consumption remains within configured budget."""
+    budget = settings.PROJECT_AI_TOKEN_BUDGET
+    if project.organization_id:
+        org = db.query(Organization).filter(Organization.id == project.organization_id).first()
+        if org and org.ai_token_budget and org.ai_token_budget > 0:
+            budget = org.ai_token_budget
+
+    if not budget or budget <= 0:
+        return
+
+    histories = (
+        db.query(AIInteractionHistory.response_payload)
+        .filter(AIInteractionHistory.project_id == project.id)
+        .all()
+    )
+    used_tokens = 0
+    for (payload,) in histories:
+        if isinstance(payload, dict):
+            telemetry = payload.get("telemetry")
+            if isinstance(telemetry, dict):
+                used_tokens += int(telemetry.get("total_tokens") or 0)
+
+    if used_tokens >= budget:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=f"AI token budget exhausted ({used_tokens}/{budget} tokens used).",
+        )
+
 class ModificationRequest(BaseModel):
     instruction: str
+
+class VisualScreensUpdate(BaseModel):
+    screens: List[Dict[str, Any]]
+    summary: Optional[str] = "Visual screen customization"
 
 class ClarificationInput(BaseModel):
     answers: Dict[str, str]
@@ -42,6 +84,8 @@ async def analyze_project_requirements(
     if not req or not req.raw_input:
         raise HTTPException(status_code=400, detail="Please provide project requirements or description before running AI analysis.")
 
+    _enforce_project_token_budget(db, project)
+
     # Run AI Analysis
     analysis = await ai_service.analyze_requirements(
         project_title=project.name,
@@ -61,7 +105,6 @@ async def analyze_project_requirements(
     req.system_constraints = analysis.get("system_constraints", [])
     req.clarification_questions = analysis.get("clarification_questions", [])
     req.implementation_guide = analysis.get("implementation_guide", {})
-    req.implementation_guide = analysis.get("implementation_guide", {})
 
     project.status = ProjectStatus.ANALYZING
 
@@ -71,7 +114,7 @@ async def analyze_project_requirements(
         instruction="Analyze requirements",
         prompt_type="requirement_analysis",
         model_used=ai_service.model_name,
-        response_payload=analysis
+        response_payload={**analysis, "telemetry": ai_service.last_usage}
     )
     db.add(history)
     db.commit()
@@ -120,7 +163,7 @@ async def clarify_project_requirements(
         instruction=f"Refine requirements with {len(clarification.answers)} answers",
         prompt_type="clarification_refinement",
         model_used=ai_service.model_name,
-        response_payload=analysis
+        response_payload={**analysis, "telemetry": ai_service.last_usage}
     )
     db.add(history)
     db.commit()
@@ -161,6 +204,13 @@ async def generate_modules(
         )
         db.add(db_mod)
 
+    db.add(AIInteractionHistory(
+        project_id=project_id,
+        instruction=f"Generate architecture modules for {project.name}",
+        prompt_type="module_generation",
+        model_used=ai_service.model_name,
+        response_payload={"module_count": len(modules_data), "telemetry": ai_service.last_usage},
+    ))
     db.commit()
     all_modules = db.query(SoftwareModule).filter(SoftwareModule.project_id == project_id).order_by(SoftwareModule.order_index).all()
     return [
@@ -183,7 +233,8 @@ async def generate_modules(
 def get_project_modules(
     project_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    project: Project = Depends(get_project_for_user)
 ) -> Any:
     modules = db.query(SoftwareModule).filter(SoftwareModule.project_id == project_id).order_by(SoftwareModule.order_index).all()
     return [
@@ -234,6 +285,13 @@ async def generate_user_stories(
         )
         db.add(db_story)
 
+    db.add(AIInteractionHistory(
+        project_id=project_id,
+        instruction=f"Generate agile user stories for {project.name}",
+        prompt_type="user_story_generation",
+        model_used=ai_service.model_name,
+        response_payload={"story_count": len(stories_data), "telemetry": ai_service.last_usage},
+    ))
     db.commit()
     all_stories = db.query(UserStory).filter(UserStory.project_id == project_id).all()
     return [
@@ -255,7 +313,8 @@ async def generate_user_stories(
 def get_user_stories(
     project_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    project: Project = Depends(get_project_for_user)
 ) -> Any:
     stories = db.query(UserStory).filter(UserStory.project_id == project_id).all()
     return [
@@ -279,7 +338,8 @@ def update_user_story(
     story_id: int,
     story_update: UserStoryUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    project: Project = Depends(get_project_for_user)
 ) -> Any:
     story = db.query(UserStory).filter(UserStory.id == story_id, UserStory.project_id == project_id).first()
     if not story:
@@ -331,6 +391,13 @@ async def generate_database_schema(
         db_schema.mermaid_erd = schema_data.get("mermaid_erd", "")
         db_schema.sql_ddl = schema_data.get("sql_ddl", "")
 
+    db.add(AIInteractionHistory(
+        project_id=project_id,
+        instruction=f"Design database schema and ERD for {project.name}",
+        prompt_type="database_schema_generation",
+        model_used=ai_service.model_name,
+        response_payload={"table_count": len(schema_data.get("tables", [])), "telemetry": ai_service.last_usage},
+    ))
     db.commit()
     return schema_data
 
@@ -338,7 +405,8 @@ async def generate_database_schema(
 def get_database_schema(
     project_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    project: Project = Depends(get_project_for_user)
 ) -> Any:
     db_schema = db.query(DatabaseSchema).filter(DatabaseSchema.project_id == project_id).first()
     if not db_schema:
@@ -405,6 +473,13 @@ async def generate_prototype(
         except Exception:
             pass
 
+        db.add(AIInteractionHistory(
+            project_id=project_id,
+            instruction=f"Generate interactive prototype v{version_num} for {project.name}",
+            prompt_type="prototype_generation",
+            model_used=ai_service.model_name,
+            response_payload={"version": version_num, "screen_count": len(screens), "telemetry": ai_service.last_usage},
+        ))
         db.commit()
 
         return {
@@ -431,42 +506,95 @@ def get_prototype(
 ) -> Any:
     proto = db.query(Prototype).filter(Prototype.project_id == project_id).first()
     if not proto:
-        return {"screens": [], "version": 0, "test_suite": None}
+        return {"screens": [], "version": 0, "test_suite": None, "share_enabled": False, "share_token": None}
     screens = proto.screens_spec or []
     if screens and not screens[0].get("theme"):
-        latest_version = db.query(PrototypeVersion).filter(
-            PrototypeVersion.prototype_id == proto.id
-        ).order_by(PrototypeVersion.version_number.desc()).first()
-        theme_to_set = "indigo"
-        if latest_version and latest_version.change_summary and any(w in latest_version.change_summary.lower() for w in ["theme", "color", "colour", "green", "emerald"]):
-            theme_to_set = "emerald"
         for s in screens:
-            s["theme"] = theme_to_set
-            s["theme_name"] = theme_to_set.capitalize()
+            s["theme"] = "indigo"
+            s["theme_name"] = "Indigo"
         proto.screens_spec = screens
         db.commit()
-
-    # Auto-sync doctors screen if previously requested in version history
-    has_doctors_screen = any(s.get("slug") == "doctors" for s in screens)
-    if not has_doctors_screen:
-        versions = db.query(PrototypeVersion).filter(
-            PrototypeVersion.prototype_id == proto.id
-        ).all()
-        for v in versions:
-            if v.change_summary and any(w in v.change_summary.lower() for w in ["doctor", "physician", "doctors"]):
-                curr_theme = screens[0].get("theme", "indigo") if screens else "indigo"
-                screens.append(ai_service._create_doctors_screen(theme=curr_theme))
-                proto.screens_spec = screens
-                db.commit()
-                break
 
     test_suite = ai_service.verify_prototype_health(screens)
     return {
         "prototype_id": proto.id,
         "version": proto.current_version,
         "screens": screens,
-        "test_suite": test_suite
+        "test_suite": test_suite,
+        "share_enabled": bool(proto.share_enabled),
+        "share_token": proto.share_token if proto.share_enabled else None,
     }
+
+
+@router.post("/{project_id}/prototype/share", response_model=dict)
+def enable_prototype_share(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    project: Project = Depends(get_project_for_user),
+    request: Request = None,
+) -> Any:
+    """Enable or retrieve a public read-only share link for this prototype."""
+    if current_user.role == UserRole.DEVELOPER and project.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only project owner, PM, or admin can manage share links")
+
+    proto = db.query(Prototype).filter(Prototype.project_id == project_id).first()
+    if not proto or not proto.screens_spec:
+        raise HTTPException(status_code=400, detail="Generate a prototype before sharing it")
+
+    if not proto.share_token:
+        proto.share_token = secrets.token_urlsafe(24)
+    proto.share_enabled = True
+    db.add(proto)
+    record_audit_event(
+        db,
+        action="prototype.share_enabled",
+        resource_type="prototype",
+        actor=current_user,
+        project_id=project_id,
+        resource_id=proto.id,
+        request=request,
+        details={"share_path": f"/share/{proto.share_token}"},
+    )
+    db.commit()
+    db.refresh(proto)
+    return {
+        "share_enabled": True,
+        "share_token": proto.share_token,
+        "share_path": f"/share/{proto.share_token}",
+    }
+
+
+@router.delete("/{project_id}/prototype/share", response_model=dict)
+def disable_prototype_share(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    project: Project = Depends(get_project_for_user),
+    request: Request = None,
+) -> Any:
+    """Revoke and disable the public read-only share link."""
+    if current_user.role == UserRole.DEVELOPER and project.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only project owner, PM, or admin can revoke share links")
+
+    proto = db.query(Prototype).filter(Prototype.project_id == project_id).first()
+    if not proto:
+        raise HTTPException(status_code=404, detail="Prototype not found")
+
+    proto.share_enabled = False
+    proto.share_token = None
+    db.add(proto)
+    record_audit_event(
+        db,
+        action="prototype.share_disabled",
+        resource_type="prototype",
+        actor=current_user,
+        project_id=project_id,
+        resource_id=proto.id,
+        request=request,
+    )
+    db.commit()
+    return {"share_enabled": False, "share_token": None}
 
 @router.post("/{project_id}/ai/prototype/modify", response_model=dict)
 async def modify_prototype(
@@ -504,7 +632,7 @@ async def modify_prototype(
         instruction=req.instruction,
         prompt_type="prototype_modification",
         model_used=ai_service.model_name,
-        response_payload={"version": proto.current_version}
+        response_payload={"version": proto.current_version, "telemetry": ai_service.last_usage}
     )
     db.add(history)
 
@@ -515,6 +643,150 @@ async def modify_prototype(
         "screens": updated_screens,
         "test_suite": test_suite
     }
+
+
+@router.put("/{project_id}/prototype/screens", response_model=dict)
+def update_prototype_screens_visually(
+    project_id: int,
+    payload: VisualScreensUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    project: Project = Depends(get_project_for_user),
+    request: Request = None,
+) -> Any:
+    """Persist direct visual editor modifications as a new prototype version snapshot."""
+    proto = db.query(Prototype).filter(Prototype.project_id == project_id).first()
+    if not proto:
+        raise HTTPException(status_code=404, detail="Prototype not found")
+    if not isinstance(payload.screens, list) or len(payload.screens) == 0:
+        raise HTTPException(status_code=400, detail="Screens payload must be a non-empty list")
+
+    proto.screens_spec = payload.screens
+    proto.current_version = (proto.current_version or 0) + 1
+    test_suite = ai_service.verify_prototype_health(payload.screens)
+
+    author_name = current_user.full_name or current_user.email or "Project Manager"
+    version = PrototypeVersion(
+        prototype_id=proto.id,
+        version_number=proto.current_version,
+        change_summary=f"Visual edit by {author_name}: {payload.summary or 'Updated layout'}",
+        screens_snapshot=payload.screens,
+    )
+    db.add(proto)
+    db.add(version)
+    record_audit_event(
+        db,
+        action="prototype.screens_updated",
+        resource_type="prototype",
+        actor=current_user,
+        project_id=project_id,
+        resource_id=proto.id,
+        request=request,
+        details={"version": proto.current_version, "summary": payload.summary},
+    )
+    db.commit()
+    return {
+        "version": proto.current_version,
+        "screens": payload.screens,
+        "test_suite": test_suite,
+    }
+
+
+@router.post("/{project_id}/ai/pipeline/stream")
+async def stream_full_pipeline(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    project: Project = Depends(get_project_for_user),
+):
+    """Stream real-time Server-Sent Events (SSE) while executing the full 5-step AI pipeline."""
+    req = db.query(Requirement).filter(Requirement.project_id == project_id).first()
+    if not req or not req.raw_input:
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide project requirements before running the full pipeline.",
+        )
+
+    _enforce_project_token_budget(db, project)
+
+    job = GenerationJob(
+        project_id=project_id,
+        triggered_by=current_user.id,
+        job_type="full_pipeline",
+        status="running",
+        current_stage="analysis",
+        progress_pct=0,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
+    async def event_stream():
+        def _sse(event_dict: Dict[str, Any]) -> str:
+            return f"data: {json.dumps(event_dict)}\n\n"
+
+        def _update_job(stage: str, pct: int, status_val: str = "running", err: Optional[str] = None) -> None:
+            job.current_stage = stage
+            job.progress_pct = pct
+            job.status = status_val
+            if err is not None:
+                job.error_message = err
+            db.add(job)
+            db.commit()
+
+        try:
+            yield _sse({"step": 1, "total": 5, "job_id": job.id, "stage": "analysis", "status": "running", "message": "Analyzing requirements & architecture..."})
+            analysis = await analyze_project_requirements(project_id=project_id, db=db, current_user=current_user, project=project)
+            _update_job("analysis", 20)
+            yield _sse({"step": 1, "total": 5, "job_id": job.id, "stage": "analysis", "status": "done", "data": analysis})
+
+            yield _sse({"step": 2, "total": 5, "job_id": job.id, "stage": "modules", "status": "running", "message": "Synthesizing core software modules..."})
+            modules = await generate_modules(project_id=project_id, db=db, current_user=current_user, project=project)
+            _update_job("modules", 40)
+            yield _sse({"step": 2, "total": 5, "job_id": job.id, "stage": "modules", "status": "done", "data": modules})
+
+            yield _sse({"step": 3, "total": 5, "job_id": job.id, "stage": "stories", "status": "running", "message": "Generating agile user stories..."})
+            stories = await generate_user_stories(project_id=project_id, db=db, current_user=current_user, project=project)
+            _update_job("stories", 60)
+            yield _sse({"step": 3, "total": 5, "job_id": job.id, "stage": "stories", "status": "done", "data": stories})
+
+            yield _sse({"step": 4, "total": 5, "job_id": job.id, "stage": "database", "status": "running", "message": "Designing relational schema & ERD..."})
+            schema = await generate_database_schema(project_id=project_id, db=db, current_user=current_user, project=project)
+            _update_job("database", 80)
+            yield _sse({"step": 4, "total": 5, "job_id": job.id, "stage": "database", "status": "done", "data": schema})
+
+            yield _sse({"step": 5, "total": 5, "job_id": job.id, "stage": "prototype", "status": "running", "message": "Building interactive UI prototype..."})
+            proto = await generate_prototype(project_id=project_id, db=db, current_user=current_user, project=project)
+            _update_job("complete", 100, status_val="completed")
+            yield _sse({"step": 5, "total": 5, "job_id": job.id, "stage": "prototype", "status": "done", "data": proto})
+
+            yield _sse({"step": 5, "total": 5, "job_id": job.id, "stage": "complete", "status": "complete", "message": "Full 5-step pipeline complete!"})
+        except Exception as exc:
+            _update_job(job.current_stage or "error", job.progress_pct or 0, status_val="failed", err=str(exc))
+            yield _sse({"job_id": job.id, "stage": "error", "status": "error", "message": str(exc)})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/{project_id}/jobs", response_model=List[GenerationJobOut])
+def list_generation_jobs(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    project: Project = Depends(get_project_for_user),
+) -> Any:
+    """Return persistent AI pipeline job execution records for a project."""
+    return (
+        db.query(GenerationJob)
+        .filter(GenerationJob.project_id == project_id)
+        .order_by(GenerationJob.created_at.desc(), GenerationJob.id.desc())
+        .limit(20)
+        .all()
+    )
 
 @router.get("/{project_id}/versions", response_model=list)
 def get_versions(
@@ -648,10 +920,28 @@ def get_ai_history(
             "id": h.id,
             "instruction": h.instruction,
             "prompt_type": h.prompt_type,
-            "model_used": h.model_used or "Gemini 1.5",
+            "model_used": h.model_used or settings.AI_MODEL_NAME,
             "status": h.status or "success",
             "created_at": h.created_at.isoformat() if h.created_at else None,
             "response_payload": h.response_payload,
         }
         for h in histories
     ]
+
+
+@router.get("/{project_id}/traceability", response_model=dict)
+def get_project_traceability_matrix(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    project: Project = Depends(get_project_for_user),
+) -> Any:
+    """Compute end-to-end traceability coverage from Functional Requirements across modules, stories, tables, and screens."""
+    from backend.app.services.ai.senior_engineering import build_traceability_matrix
+
+    req = db.query(Requirement).filter(Requirement.project_id == project_id).first()
+    modules = db.query(SoftwareModule).filter(SoftwareModule.project_id == project_id).order_by(SoftwareModule.order_index.asc()).all()
+    stories = db.query(UserStory).filter(UserStory.project_id == project_id).order_by(UserStory.id.asc()).all()
+    schema = db.query(DatabaseSchema).filter(DatabaseSchema.project_id == project_id).first()
+    proto = db.query(Prototype).filter(Prototype.project_id == project_id).first()
+    return build_traceability_matrix(req, modules, stories, schema, proto)
